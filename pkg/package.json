@@ -1,9 +1,9 @@
 {
   "name": "@ethproofs/zkdtvm-wasm-stark-verifier",
   "type": "module",
-  "description": "WebAssembly bindings for the zkDTVM STARK verifier",
-  "version": "0.4.0",
-  "license": "MIT OR Apache-2.0",
+  "description": "WebAssembly bindings and precompiled preview binary for zkDTVM Seal proof verification",
+  "version": "0.5.0",
+  "license": "Apache-2.0",
   "files": [
     "dt_wasm_verifier_bg.wasm",
     "dt_wasm_verifier_bg.js",
@@ -12,8 +12,5 @@
     "zkdtvm_wasm_stark_verifier.d.ts"
   ],
   "main": "zkdtvm_wasm_stark_verifier.js",
-  "types": "zkdtvm_wasm_stark_verifier.d.ts",
-  "sideEffects": [
-    "./snippets/*"
-  ]
+  "types": "zkdtvm_wasm_stark_verifier.d.ts"
 }

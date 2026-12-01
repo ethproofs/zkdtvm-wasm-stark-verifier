@@ -8,26 +8,28 @@ This module provides WebAssembly bindings for the zkDTVM STARK verifier, enablin
 
 | Component        | Version |
 | ---------------- | ------- |
-| zkdtvm           | v0.8.0  |
-| Verifier backend | [`zkdtvm-stark-verifier`](https://github.com/AntChainOpenLabs/zkdtvm-stark-verifier) `v0.8.0` tag |
+| zkdtvm           | v1.0.0-alpha |
+| Verifier backend | [`zkdtvm-wasm-stark-verifier`](https://github.com/AntChainOpenLabs/zkdtvm-wasm-stark-verifier/tree/1.0.0-preview) `1.0.0-preview` (precompiled) |
 
-> **Breaking change in 0.4.0.** The verifier now consumes **SealProof v6** bytes
-> and an **SDK application key (schema 1)**. Both inputs changed shape: the
-> application key is **2,440 bytes** (was 2,368) and proofs are exported as
-> `.seal` files. Proofs and keys that verified under 0.3.0 are rejected in every
-> combination and must be re-exported. See [Byte format](#byte-format).
+> **Breaking change in 0.5.0.** The verifier now targets **zkDTVM v1.0.0-alpha**
+> Seal proofs, and the verification key is a **32-byte `SealKey`** instead of the
+> 2,440-byte SDK application key. Proofs and keys from 0.4.0 are rejected and
+> must be re-exported. See [Byte format](#byte-format).
 >
-> **`main()` is no longer slow.** 0.3.0 paid a one-time ~3.7 s L4 setup; the
-> v0.8.0 backend removes it. `main()` now returns in ~30 ms, the module shrank
-> from ~3.2 MB to ~2.1 MB, and warm verification runs in ~10 ms. See
-> [Performance](#performance).
+> The `.wasm` is now a **zero-import** module of ~183 KB (was ~2.1 MB). It has no
+> `wasm-bindgen` runtime and no JS imports.
+>
+> **Preview binary.** Upstream ships this `.wasm` precompiled while the zkDTVM
+> core repository is being open-sourced. A source-buildable verifier will follow.
+
+> **Breaking change in 0.4.0.** The verifier consumed SealProof v6 bytes and a
+> 2,440-byte SDK application key. Superseded by the 0.5.0 format above.
 
 > **Breaking change in 0.3.0.** The verifier accepted only the compact
-> **elided** proof form. Superseded by the 0.4.0 Seal format above.
+> **elided** proof form. Superseded by the 0.4.0 Seal format.
 
 > **Breaking change in 0.2.0.** The verification key input became the full
-> serialized key rather than the 32-byte digest used by 0.1.x. Digest-only input
-> is still rejected.
+> serialized key rather than the 32-byte digest used by 0.1.x.
 
 ## Usage
 
@@ -42,58 +44,57 @@ npm install @ethproofs/zkdtvm-wasm-stark-verifier
 ```typescript
 import init, { main, verify_stark } from '@ethproofs/zkdtvm-wasm-stark-verifier';
 
-await init(); // Load & compile WASM (if needed)
-main(); // One-time verifier setup (~30 ms); throws if setup fails
+await init(); // No-op with bundlers (the WASM loads on import); kept for compatibility
+main(); // Warm the embedded Seal AIR catalog once; throws if setup fails
 
-// Verify a proof — reuses the state main() built
+// Verify a proof (returns true/false, never throws)
 const isValid = verify_stark(proofBytes, vkBytes);
 ```
 
-`main()` is cheap now, but keep the module alive and call it once per worker:
-`verify_stark` reuses the runtime it installs.
+`verify_stark` is unchanged. The package also exports the underlying functions:
+
+| Function | Behavior |
+| --- | --- |
+| `initVerifierRuntime()` | Same as `main()`. Idempotent. |
+| `verifyCompressedBytes(proof, vk)` | Returns on success; throws `Error("DTV_...")` on failure. |
+| `verifyCompressedOk(proof, vk)` | Same as `verify_stark`. |
+| `verifySeal(proof, vk, publicBytes?)` | Verifies a bare `.seal` or a `.receipt`, plus optional public output bytes. Returns `{ mode, modeName, outputHash, outputHashName, exitCode, outputDigest, elfSha256 }`. |
 
 ### Node.js Usage
 
+The published npm package ships the bundler build (`pkg/`). For plain Node.js,
+use `pkg-node/` from this repository. It loads the WASM synchronously on `require`:
+
 ```javascript
-const { main, verify_stark } = require('@ethproofs/zkdtvm-wasm-stark-verifier');
+const { main, verify_stark } = require('./pkg-node/zkdtvm_wasm_stark_verifier.js');
 
-// The Node.js version loads the WASM module automatically
-
-main(); // One-time verifier setup (~30 ms); throws if setup fails
+main();
 const result = verify_stark(proofBytes, vkBytes);
 ```
 
+For a browser without a bundler, use `pkg-web/` (call `await init()` first).
+
 ### Byte format
 
-- **`proof`** — zkDTVM **SealProof v6** bytes, as written to a `.seal` file.
-  EthProofs records carry these bytes Base64-encoded in the `proof` field.
-  Decode to a `Uint8Array` before calling; do not pass a receipt, proof hash or
-  VK digest.
-- **`vk`** — the complete **SDK application key** (schema 1) for the program
-  being verified, 2,440 bytes. Identified on EthProofs by `verifier_id`; use the
-  trusted key registered for that ID. The fixed Seal key is embedded in the WASM
-  package and is not an API input.
+- **`proof`**: bare zkDTVM **Seal** bytes, as written to a `.seal` file (at most
+  300,000 bytes). EthProofs records carry these bytes Base64-encoded in the
+  `proof` field. Decode them to a `Uint8Array` before calling. Do not pass a
+  receipt envelope or a proof hash (only `verifySeal` accepts receipts).
+- **`vk`**: the trusted **32-byte `SealKey`** (`vk.bin`). It binds the protocol
+  identity, the guest ELF SHA-256, the output hash algorithm, and all four
+  terminal Seal modes (`Direct`, `Single`, `Pair`, `Multi`). EthProofs
+  identifies it by `verifier_id`, which is `0x` followed by the key's 64
+  lowercase hex characters. The v1.0.0-alpha key is
+  `0x2bf39fd759f2c7a05af260805418e11072fa7cb07685f8640cf273482cdfcaa4`.
 
-Inputs are limited to **4 MiB** for the proof and **1 MiB** for the VK; oversize
-input is rejected before it is copied into WASM. Malformed bytes, a mismatched
-application key, a mismatched Seal key, and an invalid proof all fail closed with
-a `DTV_*` error rather than trapping the module, and the runtime stays usable for
-subsequent calls.
+Every failure is reported as a `DTV_*` error, never a WASM trap: malformed
+bytes, a wrong-size key, a mismatched key, or an invalid proof. The runtime stays
+usable after a failure.
 
 ## Performance
 
-Measured on an M-series Mac against `fixtures/example_1` (267,918-byte Seal
-proof for Ethereum block 25954917, 2,440-byte application key):
-
-| Runtime | Load & compile | `main()` | Verify (first) | Verify (subsequent) |
-| ------- | -------------- | -------- | -------------- | ------------------- |
-| Chrome 151 (worker, `pkg-web/`) | ~11 ms | ~3 ms | ~10 ms | ~9 ms |
-| Node 20 (`pkg-node/`) | ~13 ms | ~29 ms | ~35 ms | ~11 ms |
-
-For comparison, 0.3.0 required a ~3.7 s `main()` before the first verification,
-and 0.2.0 took ~19 s (Chrome) / ~44.5 s (Node) per verification. The `.wasm` is
-~2.1 MB (was ~3.2 MB), so cache it. Verification is now fast enough to run
-inline, but a worker still keeps the main thread free.
+Upstream reports a ~20 ms cold start (load + catalog warmup), ~30 ms per
+verification and ~8 MiB of WASM linear memory. The `.wasm` is ~183 KB.
 
 ## Testing
 
@@ -103,7 +104,7 @@ inline, but a worker still keeps the main thread free.
 npm run test:node
 ```
 
-This runs the Node.js example that loads proof and verification key files from the filesystem and verifies them.
+This loads the proof and verification key from `fixtures/` and verifies them in Node.js.
 
 ### Browser Example
 

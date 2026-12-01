@@ -2,21 +2,21 @@
 
 Pre-built WASM verifier for **zkDTVM Seal proofs**. No Rust toolchain required — just Node.js.
 
-Built against **zkdtvm v0.8.0** / [`zkdtvm-stark-verifier`](https://github.com/AntChainOpenLabs/zkdtvm-stark-verifier) `v0.8.0` tag,
-which currently resolves to commit `e02a91464d94a5d1d5d3123003ddd2f86b54eeb8`.
+Built from the upstream [`zkdtvm-wasm-stark-verifier`](https://github.com/AntChainOpenLabs/zkdtvm-wasm-stark-verifier)
+**`1.0.0-preview`** branch (commit `4010ec2`, *"ship v1.0.0-alpha preview zero-import WASM verifier"*),
+targeting **zkDTVM v1.0.0-alpha**.
 
-> **The `v0.8.0` tag is mutable and has moved twice.** It previously resolved to
-> `c5da37f5d187616c9ffe445e2e29e1f4d21c612d`, then to `6bb8a737bdc5473332b980820921c090211069c7`
-> (the reusable elided L4 verifier), and now to `e02a9146` (the Seal proof API).
-> `main`'s `Cargo.toml` selects the backend by tag, so only `Cargo.lock` pins the
-> exact commit — always build with the committed lock, and re-verify fixtures
-> after any `cargo update`.
+> **Precompiled preview.** Upstream removed the Rust crate (`Cargo.toml`, `src/lib.rs`)
+> and ships `dt_wasm_verifier_bg.wasm` precompiled, together with hand-written JS glue.
+> A source-buildable verifier will follow once the zkDTVM core repository is
+> open-sourced. Until then the `.wasm` cannot be rebuilt here. Check its SHA-256
+> against `fixtures/example_1/source.json`.
 
 ---
 
 ## Integration
 
-The entry point is **`dt_wasm_verifier.js`** inside `pkg-web/` (browser) or `pkg-node/` (Node.js). Import it, call the verifier — that's it.
+The entry point is **`dt_wasm_verifier.js`** inside `pkg-web/` (browser ESM) or `pkg-node/` (Node.js CommonJS).
 
 ### Browser (ES module)
 
@@ -24,13 +24,13 @@ The entry point is **`dt_wasm_verifier.js`** inside `pkg-web/` (browser) or `pkg
 import init, { initVerifierRuntime, verifyCompressedBytes }
   from './pkg-web/dt_wasm_verifier.js';
 
-// 1. Load & compile WASM (once per page / worker)
+// 1. Load & instantiate WASM (once per page / worker)
 await init();
 initVerifierRuntime();
 
 // 2. Verify
-const proof = new Uint8Array(/* block_NNNNN.seal bytes */);
-const vk    = new Uint8Array(/* application key bytes */);
+const proof = new Uint8Array(/* bare .seal bytes */);
+const vk    = new Uint8Array(/* 32-byte SealKey (vk.bin) */);
 
 try {
   verifyCompressedBytes(proof, vk);   // no exception = PASS
@@ -43,13 +43,12 @@ try {
 ### Node.js
 
 ```js
-import { initVerifierRuntime, verifyCompressedBytes }
-  from './pkg-node/dt_wasm_verifier.js';
+const { initVerifierRuntime, verifyCompressedBytes } = require('./pkg-node/dt_wasm_verifier.js');
 
 initVerifierRuntime();
 
-const proof = fs.readFileSync('block_25954917.seal');
-const vk    = fs.readFileSync('vk.bin');
+const proof = fs.readFileSync('fixtures/example_1/proof.bin');
+const vk    = fs.readFileSync('fixtures/example_1/vk.bin');
 
 verifyCompressedBytes(proof, vk);  // throws on failure
 ```
@@ -58,32 +57,29 @@ verifyCompressedBytes(proof, vk);  // throws on failure
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `init()` | `() → Promise<void>` | Load & compile WASM. **Browser only** (Node auto-loads). |
-| `initVerifierRuntime()` | `() → void` | Install panic hook and initialize the verifier for reuse (~30 ms). Call once per worker before verifying. **Throws** if setup fails. |
-| `verifyCompressedBytes(proof, vk)` | `(Uint8Array, Uint8Array) → void` | Verify proof. **Throws** on failure. |
-| `verifyCompressedOk(proof, vk)` | `(Uint8Array, Uint8Array) → boolean` | Verify proof. Returns `true` if valid, `false` otherwise. |
+| `init()` | `(moduleOrPath?) → Promise<InitOutput>` | Load & instantiate WASM. **`pkg-web` only** (`pkg-node` loads on `require`, `pkg/` on import). `initSync(bytes)` is also available. |
+| `initVerifierRuntime()` | `() → void` | Decompress and cache the embedded Seal AIR catalog. Idempotent. **Throws** if setup fails. |
+| `verifyCompressedBytes(proof, vk)` | `(Uint8Array, Uint8Array) → void` | Verify a bare `.seal`. **Throws** `Error("DTV_...")` on failure. |
+| `verifyCompressedOk(proof, vk)` | `(Uint8Array, Uint8Array) → boolean` | Same as above, returning `true`/`false`. |
+| `verifySeal(proof, vk, publicBytes?)` | `(Uint8Array, Uint8Array, Uint8Array?) → VerifiedSeal` | Verify a bare `.seal` or `.receipt`, plus optional public output bytes. Returns `{ mode, modeName, outputHash, outputHashName, exitCode, outputDigest, elfSha256 }`. |
 
-Inputs are capped at **4 MiB** (proof) and **1 MiB** (VK). The limit is enforced
-at the ABI boundary before either buffer is copied into WASM, so oversize input
-is cheap to reject. Every rejection is a `DTV_*` error, never a WASM trap, and
-the runtime remains usable afterwards.
+The `zkdtvm_wasm_stark_verifier.*` wrappers add the legacy `main()` / `verify_stark()`
+names and re-export the functions above.
+
+Limits: bare Seal ≤ **300,000 B**, receipt ≤ **4 MiB**, public output ≤ **4 MiB**.
+The VK must be exactly **32 bytes**. Every rejection is a `DTV_*` error, never a
+WASM trap, and the runtime stays usable afterwards.
 
 ### Byte format
 
-- **`proof`** — zkDTVM **SealProof v6** bytes, as written to a `.seal` file.
-- **`vk`** — the complete **SDK application key** (schema 1), 2,440 bytes.
+- **`proof`**: bare zkDTVM **Seal** bytes, as written to a `.seal` file.
+- **`vk`**: the **32-byte `SealKey`**. It binds the protocol identity, the
+  guest ELF SHA-256, the output hash algorithm, and all four terminal Seal modes.
+  EthProofs `verifier_id` = `0x` + hex(SealKey).
 
-> **Changed in the current v0.8.0 backend.** The API takes Seal proof bytes and
-> an SDK application key. The fixed Seal key is embedded in the WASM package and
-> is not an API input. Inputs cross the ABI as `js_sys::Uint8Array` rather than
-> `&[u8]` so lengths can be validated before copying.
-
-> **Changed earlier in v0.8.0.** The previous backend took an *elided*
-> `DTReduceProof<RootSC>` plus a 2,368-byte `DTVerifyingKey`. Those inputs are
-> rejected by the current build; re-export proofs in the Seal format.
-
-> **Changed in v0.8.0.** Releases before v0.8.0 (v0.6.x) took the 32-byte VK
-> **digest**. Digest-only input is rejected.
+> **Changed in 1.0.0-preview (npm 0.5.0).** The 2,440-byte SDK application key and
+> SealProof v6 from the v0.8.0 backend are rejected. The Seal AIR catalog is
+> embedded in the `.wasm`.
 
 ---
 
@@ -101,25 +97,12 @@ Output:
 Running 1 fixture(s):
 
 [example_1]
-  proof fixtures/example_1/proof.bin (267918 bytes)
-  vk    fixtures/example_1/vk.bin (2440 bytes)
-  OK 34.79 ms
+  proof fixtures/example_1/proof.bin (241897 bytes)
+  vk    fixtures/example_1/vk.bin (32 bytes)
+  OK ~90 ms
 
 Done: 1 passed, 0 failed
 ```
-
-> **The one-time init cost is gone.** The v0.8.0 Seal backend no longer builds a
-> fixed L4 verifier at startup, so `initVerifierRuntime()` is now milliseconds
-> rather than seconds. Measured on an M-series Mac with this fixture:
->
-> | Runtime | Load & compile | `initVerifierRuntime()` | Verify (first) | Verify (subsequent) |
-> | ------- | -------------- | ----------------------- | -------------- | ------------------- |
-> | Chrome 151 (worker, `pkg-web/`) | ~11 ms | ~3 ms | ~10 ms | ~9 ms |
-> | Node 20 (`pkg-node/`) | ~13 ms | ~29 ms | ~35 ms | ~11 ms |
->
-> The previous build paid ~3.7 s in init before the first verification. The
-> `.wasm` shrank from ~3.2 MB to ~2.1 MB; keep caching it. The browser demo still
-> verifies inside a worker (as `demo/` does) to keep the main thread free.
 
 Or verify a specific proof/vk pair:
 
@@ -137,20 +120,21 @@ npm run demo
 
 Open **http://127.0.0.1:8788/**. Two modes:
 
-- **Fixtures tab** — select any fixture from `fixtures/index.json`, click Verify.
-- **Upload tab** — drag & drop your own `.seal` proof and application key.
+- **Fixtures tab**: select any fixture from `fixtures/index.json`, click Verify.
+- **Upload tab**: drag & drop your own `.seal` proof and 32-byte `vk.bin`.
 
 ---
 
 ## Fixtures
 
-`fixtures/example_1/` is the upstream sample for Ethereum block 25954917.
-`fixtures/example_1/source.json` records its provenance — source revision,
-prover image, `program_identity`, `verifier_id` and SHA-256 checksums for each
-file. Verify the fixture bytes against it after any refresh:
+`fixtures/example_1/` is the upstream sample for Ethereum block 25248915
+(`web/samples/block_25248915.seal` and `zkdtvm_vks/v1.0.0-alpha/vk.bin` upstream).
+`fixtures/example_1/source.json` is upstream's `web/samples/source.json`. It records
+`program_identity`, `verifier_id` and SHA-256 checksums for the `.wasm`, the VK and
+the proof. Check them after any refresh:
 
 ```bash
-shasum -a 256 fixtures/example_1/proof.bin fixtures/example_1/vk.bin
+shasum -a 256 fixtures/example_1/proof.bin fixtures/example_1/vk.bin pkg*/dt_wasm_verifier_bg.wasm
 ```
 
 ### Adding fixtures
@@ -174,9 +158,9 @@ Both the demo page and `npm run verify:node` will automatically pick up the new 
 ## Project structure
 
 ```
-├── pkg/                  # WASM package for bundlers (npm entry point)
-├── pkg-web/              # WASM package for browsers (ES module)
-├── pkg-node/             # WASM package for Node.js
+├── pkg/                  # Bundler package (npm entry point)
+├── pkg-web/              # Browser ES module package
+├── pkg-node/             # Node.js CommonJS package
 ├── fixtures/             # Sample proof & VK files
 │   ├── index.json        # Fixture manifest (auto-discovered)
 │   └── example_1/        # Sample Seal proof (valid) + source.json provenance
@@ -188,27 +172,27 @@ Both the demo page and `npm run verify:node` will automatically pick up the new 
 
 ---
 
-## Rebuilding from source
+## Updating from upstream
 
-This branch carries only the generated artifacts. The Rust build recipe lives on
-the **`main`** branch (`Cargo.toml` + `src/lib.rs`). To regenerate, check out
-`main` and run:
+This branch carries only the packaged artifacts. `main` mirrors upstream. To refresh:
 
-```bash
-npm run wasm:bundler   # → pkg/
-npm run wasm:web       # → pkg-web/
-npm run wasm:node      # → pkg-node/
-```
+1. Copy `dt_wasm_verifier.js`, `dt_wasm_verifier.d.ts`, `dt_wasm_verifier_bg.wasm`
+   and `dt_wasm_verifier_bg.wasm.d.ts` from upstream `pkg-web/` and `pkg-node/`.
+2. Copy `dt_wasm_verifier_bg.wasm` and `dt_wasm_verifier_bg.wasm.d.ts` into `pkg/`. The
+   binary is identical across targets.
+3. Regenerate `pkg/dt_wasm_verifier_bg.js` from upstream `pkg-web/dt_wasm_verifier.js`:
+   keep everything above `function finalizeInit`, drop the `wasmModule` / `wasmInstance`
+   bindings and the loader, and append:
 
-Requires the `wasm32-unknown-unknown` Rust target, `wasm-pack`, and network
-access to the public `zkdtvm-stark-verifier` repository. Then copy the three
-`pkg*/` directories onto this branch and re-apply the
-`zkdtvm_wasm_stark_verifier.*` wrapper files and `package.json` metadata.
+   ```js
+   export function __wbg_set_wasm(val) {
+       wasm = val;
+       runtimeReady = false;
+   }
+   ```
 
-`main` ships pre-built `pkg-web/` and `pkg-node/` artifacts; `pkg/` (bundler) is
-not committed upstream and must be built. The `_bg.wasm` is identical across all
-three wasm-pack targets, so the bundler package can reuse the upstream binary
-with locally generated `dt_wasm_verifier_bg.js` glue. Builds are not
-bit-reproducible across toolchain versions — prefer the upstream-committed
-`.wasm` for releases and confirm the generated glue matches upstream byte for
-byte.
+   `pkg/zkdtvm_wasm_stark_verifier.js` imports the `.wasm` as an ES module and passes
+   its exports to `__wbg_set_wasm`. Because the module is zero-import, no import
+   object is needed.
+4. Refresh `fixtures/`, bump `version` in all four `package.json` files, then run
+   `npm test` and `npm run verify:node`.

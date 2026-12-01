@@ -10,3 +10,7 @@ function verify_stark(proof_bytes, vk_bytes) {
 
 exports.main = main;
 exports.verify_stark = verify_stark;
+exports.initVerifierRuntime = dt.initVerifierRuntime;
+exports.verifyCompressedBytes = dt.verifyCompressedBytes;
+exports.verifyCompressedOk = dt.verifyCompressedOk;
+exports.verifySeal = dt.verifySeal;
